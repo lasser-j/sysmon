@@ -7,9 +7,9 @@
 | Component | Responsibility |
 |---|---|
 | `ThreadPool` | Manages worker threads and executes submitted callables |
-| `Scheduler` | Tracks timing and dispatches due tasks to a `ThreadPool` |
+| `Scheduler` | Tracks timing and hands due tasks to an executor, usually a `ThreadPool` |
 
-The two components are intentionally decoupled: `ThreadPool` knows nothing about time, and `Scheduler` knows nothing about thread management. The `Scheduler` gets the current time and does its waiting through a small interface, `TimeSource`, which is injected from outside and can therefore be replaced. `SteadyTimeSource` is the implementation for real time.
+The two components are intentionally decoupled: `ThreadPool` knows nothing about time, and `Scheduler` knows nothing about thread management. The `Scheduler` gets the current time and does its waiting through a small interface, `TimeSource`, and hands due tasks to an executor. Both are injected from outside and can therefore be replaced. `SteadyTimeSource` is the implementation for real time.
 
 ## ThreadPool
 
@@ -56,7 +56,7 @@ flowchart TD
     %% used &nbsp; and #8209; instead of blank space / dash to force the text on the same line
     H["std::mutex m_mutex\nmin#8209;heap&nbsp;m_heap&nbsp;(ordered&nbsp;by&nbsp;nextRun)\nstd::unordered_map&lt;TaskId,&nbsp;shared_ptr&lt;TaskState&gt;&gt;&nbsp;m_active"]
     SL["std::jthread&nbsp;m_thread\nruns&nbsp;schedulerLoop(stop_token)"]
-    P["ThreadPool\nm_pool.submit(wrapper)"]
+    P["Executor (ThreadPool)\nm_executor(wrapper)"]
 
     SO -->|"lock, push, notify_one()"| H
     H -->|"TimeSource::waitUntil()"| SL
@@ -74,7 +74,7 @@ Every scheduled task has a shared `TaskState` with the callback, the interval, a
 | `std::queue<Task> m_taskQueue` | `ThreadPool` | Insertion order (FIFO) | Which worker executes next |
 | min-heap `m_heap` | `Scheduler` | Execution time (`nextRun`) | When to submit to the pool |
 
-When a task becomes due, the scheduler removes it from the heap and calls `m_pool.submit()`, transferring it into the ThreadPool's FIFO queue.
+When a task becomes due, the scheduler removes it from the heap and calls `m_executor`, which for a `ThreadPool` calls `submit()` and transfers the task into the pool's FIFO queue.
 
 ### Waiting with stop_token
 
@@ -82,11 +82,15 @@ The scheduler thread uses the `std::stop_token` overloads of `condition_variable
 
 ### Injected Time
 
-The scheduler does not call `steady_clock` directly. A `TimeSource` provides `now()` and the two waits. The constructor `Scheduler(ThreadPool&, TimeSource&)` requires one, like the pool, and a `SteadyTimeSource` is the real one. Tests pass a fake time source to control the time (`libs/concurrent/tests/support/`). The waiting is part of `TimeSource`, because a fake has to wake the scheduler thread itself. See ADR-0004 for the reasoning.
+The scheduler does not call `steady_clock` directly. A `TimeSource` provides `now()` and the two waits. The constructor `Scheduler(Executor, TimeSource&)` requires one, and a `SteadyTimeSource` is the real one. Tests pass a fake time source to control the time (`libs/concurrent/tests/support/`). The waiting is part of `TimeSource`, because a fake has to wake the scheduler thread itself. See ADR-0004 for the reasoning.
 
-### Mutex Release Before submit()
+### Injected Executor
 
-The scheduler releases `m_mutex` before calling `m_pool.submit()`. Otherwise `scheduleOnce()`, `schedulePeriodic()` and `cancel()` from other threads would block on `m_mutex` while the scheduler thread waits for the pool queue lock, and the two mutexes (scheduler `m_mutex` and ThreadPool `m_queueMutex`) would be nested. Callbacks run on pool threads and never while `m_mutex` is held, so a callback may call `scheduleOnce()`, `schedulePeriodic()` and `cancel()`, for example to cancel itself.
+The scheduler hands each due wrapper to an `Executor`, a `std::function<void(Task)>`. `executorFor(ThreadPool&)` makes one that calls `pool.submit()`, which is the common case. A test passes an executor that only records the wrappers (`FakeExecutor` in `libs/concurrent/tests/support/`), so it sees each dispatch and decides when the wrappers run. An empty executor throws `std::invalid_argument`.
+
+### Mutex Release Before the Executor Call
+
+The scheduler releases `m_mutex` before calling `m_executor`. Otherwise `scheduleOnce()`, `schedulePeriodic()` and `cancel()` from other threads would block on `m_mutex` while the scheduler thread waits for the pool queue lock, and the two mutexes (scheduler `m_mutex` and ThreadPool `m_queueMutex`) would be nested. Callbacks run on the threads of the executor and never while `m_mutex` is held, so a callback may call `scheduleOnce()`, `schedulePeriodic()` and `cancel()`, for example to cancel itself.
 
 ### Periodic Tasks
 
@@ -98,11 +102,11 @@ The next run is computed as `nextRun += interval`, i.e. from the planned start, 
 
 ### Exceptions
 
-The wrapper catches and discards all exceptions of the callback, a periodic task keeps running. An exception from `pool.submit()` is caught in the scheduler thread and the tick is dropped.
+The wrapper catches and discards all exceptions of the callback, a periodic task keeps running. An exception from the executor, for example from `pool.submit()`, is caught in the scheduler thread and the tick is dropped.
 
 ### Lifetime Rule
 
-`Scheduler` holds non-owning references to the pool (`ThreadPool&`) and the `TimeSource`. Both must outlive the `Scheduler`. In `MonitorCore`, the `ThreadPool` is declared before the `Scheduler` - member destructors run in reverse declaration order, so the `Scheduler` is always destroyed first.
+`Scheduler` holds a non-owning reference to the `TimeSource`, and the executor it was given may refer to a `ThreadPool` in the same way. Both must outlive the `Scheduler`. In `MonitorCore`, the `ThreadPool` is declared before the `Scheduler` - member destructors run in reverse declaration order, so the `Scheduler` is always destroyed first.
 
 The destructor stops and joins the scheduler thread, entries still in the heap are discarded. Tasks already submitted to the pool are not affected, because the wrapper holds only the shared `TaskState` and not the `Scheduler`. A callback that captures the `Scheduler` itself, for example to call `cancel()`, must not run after the `Scheduler` is destroyed, and the caller has to ensure that.
 

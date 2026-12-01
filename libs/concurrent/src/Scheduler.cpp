@@ -5,8 +5,20 @@
 
 namespace concurrent {
 
-Scheduler::Scheduler(ThreadPool& pool, TimeSource& timeSource)
-    : m_pool(pool), m_timeSource(timeSource), m_thread([this](std::stop_token stopToken) { schedulerLoop(stopToken); }) {}
+namespace {
+
+// Checked in the member initializer list, so that the scheduler thread is not started for an invalid executor.
+Scheduler::Executor requireExecutor(Scheduler::Executor executor) {
+    if (!executor) {
+        throw std::invalid_argument("Scheduler: executor must not be empty");
+    }
+    return executor;
+}
+
+} // namespace
+
+Scheduler::Scheduler(Executor executor, TimeSource& timeSource)
+    : m_executor(requireExecutor(std::move(executor))), m_timeSource(timeSource), m_thread([this](std::stop_token stopToken) { schedulerLoop(stopToken); }) {}
 
 Scheduler::~Scheduler() {
     // Explicit for clarity; the jthread destructor would do the same.
@@ -72,13 +84,13 @@ void Scheduler::schedulerLoop(const std::stop_token stopToken) {
             collectDue(now, due);
         }
 
-        // The mutex is released here, so schedule() and cancel() never wait for the pool queue.
+        // The mutex is released here, so schedule() and cancel() never wait for the executor.
         for (auto& state : due) {
             if (stopToken.stop_requested()) {
                 break;
             }
             try {
-                (void)m_pool.submit([state = std::move(state)] { state->run(); });
+                m_executor([state = std::move(state)] { state->run(); });
             } catch (...) {
                 // An exception must not escape the thread function. The tick is dropped.
             }
