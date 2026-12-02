@@ -33,9 +33,9 @@ scheduler.cancel(id);
 
 ## Tests
 
-The tests of both components run against real threads. The `Scheduler` tests in `SchedulerTest.cpp` are integration tests: they use a real `ThreadPool` and the real `steady_clock` with short intervals. Time and executor are injectable now (`TimeSource`, `Scheduler::Executor`), with fakes for both in `tests/support/`. Moving the tests to them is planned, `SchedulerInjectionTest.cpp` only checks the injection itself.
+The `ThreadPool` tests run against real threads. The `Scheduler` tests are split in two files. `SchedulerUnitTest.cpp` holds the unit tests: the scheduler runs on a `FakeTimeSource` and hands its tasks to a `FakeExecutor`, so no real time passes, no pool is involved and the tests are exact instead of timing-dependent. `SchedulerIntegrationTest.cpp` holds a few integration tests with the real `steady_clock` and a real `ThreadPool` (set up by `RealSchedulerRig`), for what the fakes cannot show: the real timed wait and its early wake-up, real workers, and the synchronization between scheduler thread, workers and callers.
 
-Tests never synchronize with sleeps, they wait on latches, futures and gates. Times are only checked against lower bounds, so a slow CI machine can delay a test but not make it fail. A hang caused by a bug is turned into a failure by the ctest timeout. The test targets are built with ASan and UBSan by default, and with TSan in the `tsan` preset, see [docs/build.md](../../docs/build.md) for the commands and the `setarch -R` note for WSL2. In the single-worker tests the variables shared with callbacks are deliberately plain and not atomic, so that TSan checks the ordering that the futures and gates provide. The conventions are written down at the top of `SchedulerTest.cpp`.
+Tests never synchronize with sleeps, they wait on latches, futures and gates. Times are only checked against lower bounds, so a slow CI machine can delay a test but not make it fail. A hang caused by a bug is turned into a failure by the ctest timeout. The test targets are built with ASan and UBSan by default, and with TSan in the `tsan` preset, see [docs/build.md](../../docs/build.md) for the commands and the `setarch -R` note for WSL2. In the single-worker tests the variables shared with callbacks are deliberately plain and not atomic, so that TSan checks the ordering that the futures and gates provide. The conventions are written down at the top of `SchedulerUnitTest.cpp` and `SchedulerIntegrationTest.cpp`.
 
 What the tests cover, by topic:
 
@@ -45,23 +45,28 @@ What the tests cover, by topic:
 | `ThreadPool` | Sizing | Thread count, a count of 0 is raised to 1, the default has at least one worker |
 | `ThreadPool` | Execution | Every task runs exactly once, tasks run in parallel, a single worker runs in FIFO order, a task may submit a follow-up task, `pendingTasks()` counts queued but not running tasks |
 | `ThreadPool` | Concurrency and shutdown | Concurrent `submit()`, the destructor runs all queued tasks, repeated create and destroy loses no tasks |
-| `Scheduler` | One-shot and periodic | Runs exactly once and not before the delay, zero and negative delays are due at once, the first periodic run is one interval after the call, ids are unique and increasing |
-| `Scheduler` | `cancel()` | Return value for active, unknown, already cancelled and dispatched tasks, a run waiting in the pool queue is skipped for periodic and still happens for one-shot tasks, a running callback is neither waited for nor interrupted, self-cancel from the callback |
-| `Scheduler` | Overlap and ordering | A slow periodic task never runs concurrently with itself, tasks run in due-time order, a later inserted earlier task wakes the scheduler thread, equal delays are dispatched in scheduling order |
-| `Scheduler` | Exceptions and arguments | A periodic task keeps running after an exception, a one-shot task is done and the scheduler keeps working, invalid intervals and empty tasks throw `std::invalid_argument` and schedule nothing |
-| `Scheduler` | Destruction | The destructor does not wait for tasks in the heap and they never run, tasks already submitted to the pool finish after the scheduler is gone, a callback may schedule and cancel other tasks |
-| `Scheduler` | Concurrency | Many threads schedule and cancel at the same time, every task that was not cancelled runs once, ids stay unique |
+| `Scheduler` (unit) | One-shot and periodic | Dispatched only when the injected time reaches the delay, exactly once, zero and negative delays are due at once, the first periodic run is one interval after the call, the next slot is planned from the slot and not from the dispatch time, ids are unique and increasing |
+| `Scheduler` (unit) | Catch-up | Missed slots are skipped and dispatched once, the next run is the first slot after now, a slot that coincides with now counts as missed |
+| `Scheduler` (unit) | `cancel()` | Return value for active, unknown, already cancelled and dispatched tasks, `cancel()` before the due time prevents a one-shot task, a cancelled entry below a due entry is discarded, a dispatched periodic run is skipped and a dispatched one-shot run still happens, self-cancel from the callback |
+| `Scheduler` (unit) | Overlap and ordering | A tick is skipped while the previous run is active, tasks are dispatched in due-time order, equal due times are ordered by id, a later inserted earlier task wakes the scheduler thread |
+| `Scheduler` (unit) | Exceptions and arguments | A periodic task keeps running after an exception, a one-shot task is done and the scheduler keeps working, a throwing executor drops only the tick and the scheduler thread survives, invalid intervals, empty tasks and an empty executor throw `std::invalid_argument` and schedule nothing |
+| `Scheduler` (unit) | Destruction and callbacks | Tasks in the heap are discarded, tasks already handed to the executor run after the scheduler is gone, a callback may schedule and cancel other tasks |
+| `Scheduler` (integration) | Real clock and pool | A one-shot task runs once and not before the delay, a periodic task runs not before its slots, an earlier task inserted later wakes the timed wait, a slow periodic task never overlaps with itself on parallel workers, `cancel()` does not wait for a running callback, a callback may schedule and cancel, the destructor interrupts the wait for a distant task, many threads schedule and cancel at the same time |
 
 ### Known gaps
 
-- `DISABLED_PeriodicTaskDoesNotBurstAfterThePoolWasBlocked` documents a deviation from the described catch-up behaviour. While the pool is blocked, the scheduler thread keeps dispatching, so every missed tick ends up as its own queued run and all of them execute back to back once the pool is released. The test is disabled until the behaviour is decided.
-- The arithmetic that skips missed slots after a delayed scheduler thread is not tested yet. It can be tested deterministically with the injectable clock, which is planned.
-- The `catch` around the executor call in the scheduler thread, which drops a tick if the executor throws, is not tested yet, because the real `ThreadPool` cannot be made to throw. The executor is injectable now, but `FakeExecutor` cannot throw yet.
-- That `cancel()` prevents the run of a one-shot task that is not yet due is not tested yet, because a short delay would make the test depend on how fast the test thread reaches `cancel()`. With the fake clock it can be tested deterministically, which is planned.
+- `DISABLED_PeriodicTaskDoesNotBurstAfterTheExecutorWasBlocked` documents a deviation from the described catch-up behaviour. While the pool is blocked, the scheduler thread keeps dispatching, so every missed tick ends up as its own queued run and all of them execute back to back once the pool is released (in the test, once the `FakeExecutor` runs them). The test is disabled until the behaviour is decided.
 
 ### Test helpers
 
-The helpers in `tests/support/` are shared by the test files. `Gate` blocks callbacks until it is opened, `RunCounter` waits until a task has run a given number of times, `FakeExecutor` keeps the tasks the scheduler dispatches until the test runs them, `FakeTimeSource` moves the time only when the test advances it, and `WorkerBlocker` occupies the only worker of a single-worker pool so that everything submitted afterwards stays queued.
+The helpers in `tests/support/` are shared by the test files:
+
+- `Gate` blocks callbacks until it is opened.
+- `RunCounter` waits until a task has run a given number of times.
+- `FakeExecutor` keeps the tasks the scheduler dispatches until the test runs them and can be told to throw.
+- `FakeTimeSource` moves the time only when the test advances it.
+- `RealSchedulerRig` bundles the real clock, a pool and a scheduler in a safe destruction order for the integration tests.
+- `WorkerBlocker` occupies the only worker of a single-worker pool so that everything submitted afterwards stays queued.
 
 ## Benchmarks
 

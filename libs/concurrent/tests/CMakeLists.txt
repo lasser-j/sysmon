@@ -12,8 +12,8 @@ target_set_warnings(concurrent_sanitized PRIVATE)
 target_enable_sanitizers(concurrent_sanitized PUBLIC)
 
 add_executable(concurrent_tests
-    SchedulerInjectionTest.cpp
-    SchedulerTest.cpp
+    SchedulerIntegrationTest.cpp
+    SchedulerUnitTest.cpp
     ThreadPoolTest.cpp
 )
 
