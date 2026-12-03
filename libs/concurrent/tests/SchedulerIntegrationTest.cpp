@@ -3,6 +3,7 @@
 #include "support/Gate.hpp"
 #include "support/RealSchedulerRig.hpp"
 #include "support/RunCounter.hpp"
+#include "support/WorkerBlocker.hpp"
 
 #include <gtest/gtest.h>
 
@@ -21,6 +22,7 @@ using concurrent::TaskId;
 using concurrent::test::Gate;
 using concurrent::test::RealSchedulerRig;
 using concurrent::test::RunCounter;
+using concurrent::test::WorkerBlocker;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
@@ -156,6 +158,36 @@ TEST(SchedulerIntegrationTest, SlowPeriodicTaskNeverOverlapsWithItselfOnParallel
     EXPECT_TRUE(rig.scheduler().cancel(slow));
     EXPECT_TRUE(rig.scheduler().cancel(clock));
     EXPECT_EQ(maxConcurrent, 1);
+}
+
+TEST(SchedulerIntegrationTest, PeriodicTaskRunsOnceAfterTheBlockedPoolIsFreeAgain) {
+    constexpr std::size_t kMissedSlots = 5;
+    constexpr std::size_t kDispatchesWhileBlocked = 2;  // the first run of the periodic task and the marker
+    constexpr std::size_t kRunsAfterRelease = 2;  // the waiting run and at least one run in the normal rhythm
+    std::size_t runs{0};
+    std::promise<std::size_t> runsBeforeMarker;
+    RunCounter dispatches(kDispatchesWhileBlocked);
+    RunCounter runsAfterRelease(kRunsAfterRelease);
+    RealSchedulerRig rig(kSingleWorker, [&] { dispatches.hit(); });
+    WorkerBlocker blocker(rig.pool());
+
+    const TaskId id = rig.scheduler().schedulePeriodic(kShortInterval, [&] {
+        ++runs;
+        runsAfterRelease.hit();
+    });
+    // The marker is a one-shot task that is due after the slots the periodic task misses while the worker is blocked, and records how often the periodic task has run before it. Its id is larger, so on an equal due time it is dispatched after the periodic task, and the FIFO queue runs it after every run dispatched before it.
+    rig.scheduler().scheduleOnce(kMissedSlots * kShortInterval, [&] { runsBeforeMarker.set_value(runs); });
+
+    // Scheduling does not dispatch, the scheduler thread dispatches a task once it is due.
+    // The periodic task is dispatched at its first slot. Nothing runs while the worker is blocked, so that run keeps waiting in the queue and the periodic task is not dispatched again.
+    // The second dispatch is therefore the one-shot marker task, at the last missed slot.
+    // When this returns, all missed slots have passed and the queue is the first run of the periodic task followed by the marker.
+    dispatches.waitUntilReached();
+    blocker.release();
+
+    EXPECT_EQ(runsBeforeMarker.get_future().get(), 1u) << "the missed slots must not run back to back once the worker is free";
+    runsAfterRelease.waitUntilReached();
+    EXPECT_TRUE(rig.scheduler().cancel(id));
 }
 
 TEST(SchedulerIntegrationTest, CancelDoesNotWaitForOrInterruptARunningCallback) {

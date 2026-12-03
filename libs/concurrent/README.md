@@ -46,16 +46,12 @@ What the tests cover, by topic:
 | `ThreadPool` | Execution | Every task runs exactly once, tasks run in parallel, a single worker runs in FIFO order, a task may submit a follow-up task, `pendingTasks()` counts queued but not running tasks |
 | `ThreadPool` | Concurrency and shutdown | Concurrent `submit()`, the destructor runs all queued tasks, repeated create and destroy loses no tasks |
 | `Scheduler` (unit) | One-shot and periodic | Dispatched only when the injected time reaches the delay, exactly once, zero and negative delays are due at once, the first periodic run is one interval after the call, the next slot is planned from the slot and not from the dispatch time, ids are unique and increasing |
-| `Scheduler` (unit) | Catch-up | Missed slots are skipped and dispatched once, the next run is the first slot after now, a slot that coincides with now counts as missed |
+| `Scheduler` (unit) | Catch-up | Missed slots are skipped and dispatched once, the next run is the first slot after now, a slot that coincides with now counts as missed, a blocked executor holds at most one waiting run per periodic task and there is no burst once it runs, the task then continues in its rhythm |
 | `Scheduler` (unit) | `cancel()` | Return value for active, unknown, already cancelled and dispatched tasks, `cancel()` before the due time prevents a one-shot task, a cancelled entry below a due entry is discarded, a dispatched periodic run is skipped and a dispatched one-shot run still happens, self-cancel from the callback |
-| `Scheduler` (unit) | Overlap and ordering | A tick is skipped while the previous run is active, tasks are dispatched in due-time order, equal due times are ordered by id, a later inserted earlier task wakes the scheduler thread |
-| `Scheduler` (unit) | Exceptions and arguments | A periodic task keeps running after an exception, a one-shot task is done and the scheduler keeps working, a throwing executor drops only the tick and the scheduler thread survives, invalid intervals, empty tasks and an empty executor throw `std::invalid_argument` and schedule nothing |
+| `Scheduler` (unit) | Overlap and ordering | A tick is skipped while the previous run is active, a waiting run that skips itself does not block later ticks, tasks are dispatched in due-time order, equal due times are ordered by id, a later inserted earlier task wakes the scheduler thread |
+| `Scheduler` (unit) | Exceptions and arguments | A periodic task keeps running after an exception, a one-shot task is done and the scheduler keeps working, a throwing executor drops only the tick, the periodic task is dispatched again at its next slot and the scheduler thread survives, invalid intervals, empty tasks and an empty executor throw `std::invalid_argument` and schedule nothing |
 | `Scheduler` (unit) | Destruction and callbacks | Tasks in the heap are discarded, tasks already handed to the executor run after the scheduler is gone, a callback may schedule and cancel other tasks |
-| `Scheduler` (integration) | Real clock and pool | A one-shot task runs once and not before the delay, a periodic task runs not before its slots, an earlier task inserted later wakes the timed wait, a slow periodic task never overlaps with itself on parallel workers, `cancel()` does not wait for a running callback, a callback may schedule and cancel, the destructor interrupts the wait for a distant task, many threads schedule and cancel at the same time |
-
-### Known gaps
-
-- `DISABLED_PeriodicTaskDoesNotBurstAfterTheExecutorWasBlocked` documents a deviation from the described catch-up behaviour. While the pool is blocked, the scheduler thread keeps dispatching, so every missed tick ends up as its own queued run and all of them execute back to back once the pool is released (in the test, once the `FakeExecutor` runs them). The test is disabled until the behaviour is decided.
+| `Scheduler` (integration) | Real clock and pool | A one-shot task runs once and not before the delay, a periodic task runs not before its slots, an earlier task inserted later wakes the timed wait, a slow periodic task never overlaps with itself on parallel workers, a periodic task runs once and not back to back after a blocked pool is free again, `cancel()` does not wait for a running callback, a callback may schedule and cancel, the destructor interrupts the wait for a distant task, many threads schedule and cancel at the same time |
 
 ### Test helpers
 
@@ -65,7 +61,7 @@ The helpers in `tests/support/` are shared by the test files:
 - `RunCounter` waits until a task has run a given number of times.
 - `FakeExecutor` keeps the tasks the scheduler dispatches until the test runs them and can be told to throw.
 - `FakeTimeSource` moves the time only when the test advances it.
-- `RealSchedulerRig` bundles the real clock, a pool and a scheduler in a safe destruction order for the integration tests.
+- `RealSchedulerRig` bundles the real clock, a pool and a scheduler in a safe destruction order for the integration tests. Its executor, `notifyingExecutorFor()`, submits to the pool like `executorFor()` and then calls an optional hook, so a test can wait for dispatches that are still queued in a blocked pool.
 - `WorkerBlocker` occupies the only worker of a single-worker pool so that everything submitted afterwards stays queued.
 
 ## Benchmarks

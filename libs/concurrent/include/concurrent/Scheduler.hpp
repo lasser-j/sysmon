@@ -31,7 +31,8 @@ public:
     using Task = ThreadPool::Task;
 
     /// Receives each due task from the scheduler thread and has to run it, usually on another thread. It is called without the scheduler mutex held.
-    /// It runs on the scheduler thread, so a call that blocks delays all later dispatches. If it throws, the tick is dropped.
+    /// It runs on the scheduler thread, so a call that blocks delays all later dispatches.
+    /// While the scheduler exists, it must either call each task, possibly later, or throw, in which case the tick is dropped. A periodic task is dispatched again only after its previously dispatched wrapper has been called, so a discarded wrapper would stop all further runs of the periodic task.
     using Executor = std::function<void(Task)>;
 
     /// Dispatches to `executor` and uses `timeSource` for time and waiting. Pass a SteadyTimeSource for real time.
@@ -55,6 +56,7 @@ public:
 
     /// Runs `task` every `interval`, dispatched through the executor, the first run is one interval after the call.
     /// The next run is computed from the planned start, so dispatch latency does not accumulate as drift. Slots that were missed, e.g. after a suspend, are skipped.
+    /// While a run is still waiting in the executor, further ticks are not dispatched. A busy executor therefore holds at most one waiting run of the task, and once it is free the task runs once and then continues in its rhythm, without a burst of the missed ticks.
     /// If the previous run is still active when a tick is due, the tick is skipped, so a task never overlaps with itself.
     /// Throws std::invalid_argument if `interval` is not positive or `task` is empty.
     /// Exceptions thrown by the task are discarded and do not stop the periodic task.
@@ -82,9 +84,12 @@ private:
         const TimeSource::Duration interval;
         /// Per-task cancellation, separate from the stop token of the scheduler thread. cancel() requests stop, the scheduler and the wrapper check it before they act on the task.
         std::stop_source stopSource;
+        /// Set by the scheduler thread when it hands a wrapper to the executor and cleared when the wrapper starts, also if it then skips the run, or when the executor throws. While it is set, the scheduler thread does not dispatch the task again.
+        std::atomic<bool> queued{false};
+        /// Set while the callback is executing. A wrapper that starts while it is set skips its run.
         std::atomic<bool> running{false};
 
-        /// Body of the wrapper that the executor runs: skips the run if the task was cancelled or the previous run is still active, otherwise calls the task and discards its exceptions.
+        /// Body of the wrapper that the executor runs: clears `queued`, skips the run if the task was cancelled or the previous run is still active, otherwise calls the task and discards its exceptions.
         /// It is a member of the state and not of the scheduler, so it cannot touch the scheduler, which may already be destroyed when the wrapper runs.
         void run();
     };
@@ -105,7 +110,9 @@ private:
 
     TaskId add(TimeSource::Duration firstDelay, TimeSource::Duration interval, Task task);
     void schedulerLoop(std::stop_token stopToken);
+    /// Pops cancelled entries from the top of the heap. The caller must hold m_mutex.
     void dropCancelledTop();
+    /// Moves the states of all entries due at `now` to `due`, re-inserts periodic ones with their next slot and erases one-shot ones from m_active. The caller must hold m_mutex.
     void collectDue(TimeSource::TimePoint now, std::vector<std::shared_ptr<TaskState>>& due);
 
     Executor m_executor;

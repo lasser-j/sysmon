@@ -65,7 +65,7 @@ flowchart TD
 
 The min-heap is ordered by `nextRun` (`steady_clock::time_point`) - the soonest task is always at the top. Tasks with the same `nextRun` are dispatched in the order of their `TaskId`, i.e. in the order they were scheduled. This is purely a timing mechanism, not a priority system. All tasks are equal in importance.
 
-Every scheduled task has a shared `TaskState` with the callback, the interval, a `std::stop_source` for cancellation and an atomic `running` flag. Heap entries and the callables submitted to the pool share it through `std::shared_ptr`. In this document these submitted callables are called wrappers.
+Every scheduled task has a shared `TaskState` with the callback, the interval, a `std::stop_source` for cancellation and the atomic flags `queued` and `running`. Heap entries and the callables submitted to the pool share it through `std::shared_ptr`. In this document these submitted callables are called wrappers.
 
 ### Two Queues, Two Purposes
 
@@ -94,7 +94,7 @@ The scheduler releases `m_mutex` before calling `m_executor`. Otherwise `schedul
 
 ### Periodic Tasks
 
-The next run is computed as `nextRun += interval`, i.e. from the planned start, so dispatch latency does not accumulate as drift. If the new `nextRun` is already in the past (for example because the scheduler thread was delayed or the machine was suspended), the missed slots are not run later. Instead `nextRun` jumps to the first slot after the current time, so the task runs once and then continues in its normal rhythm without a burst of catch-up runs. The `running` flag makes the pool wrapper skip a tick while the previous run of the same task is still active, so a callback never overlaps with itself.
+The next run is computed as `nextRun += interval`, i.e. from the planned start, so dispatch latency does not accumulate as drift. If the new `nextRun` is already in the past (for example because the scheduler thread was delayed or the machine was suspended), the missed slots are not run later. Instead `nextRun` jumps to the first slot after the current time, so the task runs once and then continues in its normal rhythm without a burst of catch-up runs. The `queued` flag extends this to a busy pool: while a run of the task is waiting in the pool queue, further ticks are not dispatched, so the task runs once when a worker is free. The `running` flag makes the wrapper skip a tick while the previous run is still active, so a callback never overlaps with itself. ADR-0004 describes both flags in detail.
 
 ### Cancellation
 
@@ -102,7 +102,7 @@ The next run is computed as `nextRun += interval`, i.e. from the planned start, 
 
 ### Exceptions
 
-The wrapper catches and discards all exceptions of the callback, a periodic task keeps running. An exception from the executor, for example from `pool.submit()`, is caught in the scheduler thread and the tick is dropped.
+The wrapper catches and discards all exceptions of the callback, a periodic task keeps running. An exception from the executor, for example from `pool.submit()`, is caught in the scheduler thread, the tick is dropped and the `queued` flag is cleared, so a periodic task is dispatched again at its next slot.
 
 ### Lifetime Rule
 

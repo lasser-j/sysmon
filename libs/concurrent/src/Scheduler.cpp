@@ -89,10 +89,17 @@ void Scheduler::schedulerLoop(const std::stop_token stopToken) {
             if (stopToken.stop_requested()) {
                 break;
             }
+            // A run of this task is still waiting in the executor, so this tick is skipped and the executor never holds more than one waiting run per task.
+            if (state->queued.exchange(true)) {
+                continue;
+            }
             try {
-                m_executor([state = std::move(state)] { state->run(); });
+                // The state is copied and not moved into the wrapper, because the catch block below still needs it if the executor throws.
+                m_executor([state] { state->run(); });
             } catch (...) {
                 // An exception must not escape the thread function. The tick is dropped.
+                // The executor has not accepted the wrapper, so the flag is cleared, otherwise the task would never be dispatched again.
+                state->queued.store(false);
             }
         }
         due.clear();
@@ -131,6 +138,9 @@ void Scheduler::collectDue(const TimeSource::TimePoint now, std::vector<std::sha
 }
 
 void Scheduler::TaskState::run() {
+    // Cleared first, so that every wrapper that leaves the executor allows the next dispatch, including one that skips its run below.
+    // If the next wrapper is dispatched and starts while this run is still active, it sees the running flag and skips its run.
+    queued.store(false);
     if (stopSource.stop_requested()) {
         return;
     }

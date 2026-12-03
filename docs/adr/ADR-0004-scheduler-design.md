@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-10
-**Revised:** 2026-11
+**Revised:** 2026-12
 
 ## Context
 
@@ -35,11 +35,11 @@ Two separate data structures serve two separate purposes:
 - **`ThreadPool`** holds a FIFO `std::queue<Task>` - tasks waiting for a free worker thread. No timing involved.
 - **`Scheduler`** holds a min-heap (`std::priority_queue` with a comparator) of entries keyed on `nextRun` (`std::chrono::steady_clock::time_point`). The heap is ordered by execution time, not by importance - the earliest due task is always at the top. Tasks with the same `nextRun` are dispatched in the order of their `TaskId`, i.e. in the order they were scheduled, so the dispatch order is deterministic.
 
-Each scheduled task has one shared state (`TaskState`, held by `std::shared_ptr`) with the callback, the interval (zero for one-shot tasks), the cancellation state and whether a run is in progress. The heap entries and the callables handed to the executor point to this same state. In this document these callables are called wrappers. Besides the heap, `Scheduler` keeps a map of all active tasks, indexed by `TaskId`, which is used by `cancel()`, and its entries point to the same state as well.
+Each scheduled task has one shared state (`TaskState`, held by `std::shared_ptr`) with the callback, the interval (zero for one-shot tasks), the cancellation state, whether a run is waiting in the executor (`queued`) and whether a run is in progress (`running`). The heap entries and the wrappers handed to the executor (see below) point to this same state. Besides the heap, `Scheduler` keeps a map of all active tasks, indexed by `TaskId`, which is used by `cancel()`, and its entries point to the same state as well.
 
 A single time-ordered structure (e.g. `std::set`) was rejected, because `cancel()` only knows the id and would need a linear search or a second index that must be updated whenever a periodic task is re-inserted. Heap and map keep insertion and removal logarithmic and `cancel()` constant, at the cost that cancelled entries stay in the heap until they reach the top.
 
-When a task becomes due, the scheduler does not hand the user's task to the executor directly. It calls `executor(wrapper)`, where the wrapper is a small callable that checks cancellation and whether the previous run is still active, catches exceptions and then calls the user's task. With a `ThreadPool` as executor, this moves the task from the timing heap into the ThreadPool queue for execution. The wrapper captures only the shared `TaskState`, never the `Scheduler` itself.
+When a task becomes due, the scheduler calls `executor(wrapper)`. In this document the wrapper is the small callable around the user's task that clears `queued`, checks cancellation and whether the previous run is still active, and then calls the task and discards its exceptions. It captures only the shared `TaskState`, never the `Scheduler` itself. With a `ThreadPool` as executor, the wrapper is what waits in the pool queue.
 
 ```
 Scheduler min-heap → (when due) → executor → ThreadPool FIFO → worker
@@ -67,6 +67,8 @@ The time source is a required constructor parameter without a default, like the 
 The scheduler does not depend on `ThreadPool` for dispatching, only on a callable that takes a task and runs it somewhere. A `ThreadPool` is the usual one, and `executorFor(pool)` makes an executor that calls its `submit()`. A test passes an executor that only records the tasks, which makes each dispatch observable and lets the test decide when and whether a task runs. It can also make the dispatch fail, which the real pool cannot do.
 
 `std::function` was chosen over a template parameter for the same reason as for the time source, and over a virtual interface because an executor is a single operation without state of its own. A lambda is enough, whereas the time source has several operations and fakes that the test controls from outside, which justifies an interface there. A call per dispatch costs nothing at this rate. The executor is called on the scheduler thread without the scheduler mutex.
+
+While the scheduler exists, the executor must either call each task, possibly later, or throw. A task that it accepts and then discards would keep its periodic task from ever being dispatched again (see "Busy executor: one waiting run per task"). `ThreadPool` meets this, an executor that drops tasks on overflow does not.
 
 ### Scheduler loop
 
@@ -105,14 +107,20 @@ flowchart TD
 
 The next run time is computed from the planned start, not from the actual dispatch time and not from the end of the run: `nextRun += interval`. Dispatch latency therefore does not accumulate as drift. If the new `nextRun` is already in the past (the scheduler thread was delayed or the machine was suspended), the missed slots are not run later. Instead `nextRun` jumps to the first slot after `now`, so the task runs once and then continues in its normal rhythm. A burst of catch-up runs never happens.
 
+### Busy executor: one waiting run per task
+
+The scheduler thread keeps running while all workers are busy, so without a limit it would dispatch a new wrapper for every slot. These would run back to back once a worker is free, and under permanent overload the pool queue would grow without bound. Therefore a periodic task is not dispatched while a run of it is still waiting in the executor. The `queued` flag marks this, the wrapper clears it when it starts and the scheduler thread when the executor throws. Once a worker is free, the task runs once and then continues in its rhythm.
+
 ### Slow tasks: skip instead of overlap
 
 If the previous run of a task has not finished when its next tick is due, the tick is skipped. The same callback therefore never runs concurrently with itself, and a slow task cannot flood the pool with its own copies. The skipped tick is not caught up later.
 
+`queued` covers the time from the dispatch until the wrapper starts, `running` the time while the callback executes, so per task there is at most one waiting and one executing run. A tick that is due while a run is executing is still dispatched and skipped by its wrapper. The wrapper has to check `running` in any case, because the scheduler thread may dispatch the next run between the clearing of `queued` and the setting of `running`.
+
 ### Cancellation
 
 - `cancel(id)` removes the id from the active map and requests stop on the `std::stop_source` of the shared state. It never waits for anything.
-- The wrapper checks `stop_requested()` directly before calling the callback, so a run of a periodic task that was already handed to the executor but has not started yet is not executed either.
+- The wrapper checks `stop_requested()` directly before calling the callback, so a run of a periodic task that was already handed to the executor but has not started yet is not executed either. Since a periodic task has at most one waiting run, at most one such skipped wrapper remains in the pool queue after `cancel()`.
 - Once a one-shot task has been dispatched, it is no longer active. `cancel()` then returns `false`, and the run that is already waiting in the pool queue still happens. Making this cancellable too would need a way to remove finished one-shot tasks from the active tasks without the wrapper referring to the scheduler, for example a finished flag in the shared state that the scheduler cleans up lazily.
 - A callback that is already running when `cancel()` is called is not interrupted, there is no way to do so. `cancel()` returns before the callback finishes. A caller who needs to know that the callback is done must provide that synchronisation itself, for example with a latch or by owning the captured state through a `shared_ptr`.
 - Cancelling a periodic task from inside its own callback is allowed.
@@ -121,7 +129,7 @@ If the previous run of a task has not finished when its next tick is due, the ti
 
 ### Exceptions
 
-The wrapper catches all exceptions from the callback and discards them. A periodic task keeps running after an exception. If the executor itself throws (e.g. `std::bad_alloc`), the scheduler thread catches it and drops that tick, since an exception escaping the thread function would call `std::terminate`. `libs/concurrent` has no logging dependency, so there is no reporting hook. An optional error handler is a possible later extension.
+The wrapper catches all exceptions from the callback and discards them. A periodic task keeps running after an exception. If the executor itself throws (e.g. `std::bad_alloc`), the scheduler thread catches it and drops that tick, since an exception escaping the thread function would call `std::terminate`. It also clears the `queued` flag, so a periodic task loses only that tick and is dispatched again at its next slot. `libs/concurrent` has no logging dependency, so there is no reporting hook. An optional error handler is a possible later extension.
 
 ### Shutdown and lifetime
 
@@ -138,6 +146,7 @@ The `ThreadPool` executes all queued tasks on destruction instead of discarding 
 
 - Dispatch latency depends on the load of the shared pool. The timing is "at the earliest at the planned time", with jitter if all workers are busy.
 - Slow periodic tasks lose ticks instead of overlapping. Callers do not need to make callbacks reentrant.
+- A busy pool holds at most one waiting run per periodic task, so overload does not grow the pool queue and does not cause a burst afterwards. The price is the executor contract that accepted tasks are eventually called.
 - Individual tasks cannot be interrupted once running. Cooperative cancellation would need a task signature with a `std::stop_token` parameter, which is a possible later extension together with a discarding shutdown mode for the pool.
 - Time and executor are injectable. Tests with a fake time source and a fake executor are deterministic, integration tests use the real clock and the real pool with short intervals, latches and futures instead of sleeps.
 - The waiting of the scheduler thread runs through the `TimeSource`, so the real `SteadyTimeSource` is only covered by the integration tests.

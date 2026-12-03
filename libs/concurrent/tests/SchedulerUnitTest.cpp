@@ -136,10 +136,11 @@ TEST_F(SchedulerUnitTest, PeriodicRunIsPlannedFromTheSlotAndNotFromTheDispatchTi
     // The scheduler thread sees the first slot (10 ms) 3 ms late. The next slot stays at 20 ms and does not move to 23 ms.
     advanceAndSettle(13ms);
     ASSERT_EQ(m_executor.pending(), 1u);
+    m_executor.runAll();
     advanceAndSettle(6ms);
-    EXPECT_EQ(m_executor.pending(), 1u);
+    EXPECT_EQ(m_executor.pending(), 0u);
     advanceAndSettle(1ms);
-    EXPECT_EQ(m_executor.pending(), 2u);
+    EXPECT_EQ(m_executor.pending(), 1u);
 }
 
 TEST_F(SchedulerUnitTest, PeriodicSkipsMissedSlotsAndDispatchesOnce) {
@@ -147,13 +148,14 @@ TEST_F(SchedulerUnitTest, PeriodicSkipsMissedSlotsAndDispatchesOnce) {
 
     // The slots at 10, 20, 30, 40 and 50 ms are missed, only one run is dispatched.
     advanceAndSettle(55ms);
-    EXPECT_EQ(m_executor.pending(), 1u);
+    ASSERT_EQ(m_executor.pending(), 1u);
+    m_executor.runAll();
 
     // The next slot is the first one after "now", 60 ms, and not 20 ms (which would be a catch-up burst) or 65 ms (which would be a shifted rhythm).
     advanceAndSettle(4ms);
-    EXPECT_EQ(m_executor.pending(), 1u);
+    EXPECT_EQ(m_executor.pending(), 0u);
     advanceAndSettle(1ms);
-    EXPECT_EQ(m_executor.pending(), 2u);
+    EXPECT_EQ(m_executor.pending(), 1u);
 }
 
 TEST_F(SchedulerUnitTest, PeriodicSkipsTheSlotThatIsExactlyNowAfterAMiss) {
@@ -161,11 +163,12 @@ TEST_F(SchedulerUnitTest, PeriodicSkipsTheSlotThatIsExactlyNowAfterAMiss) {
 
     // The slots at 10 and 20 ms are due, the one at 20 ms coincides with "now" and counts as missed, so the next run is at 30 ms.
     advanceAndSettle(20ms);
-    EXPECT_EQ(m_executor.pending(), 1u);
+    ASSERT_EQ(m_executor.pending(), 1u);
+    m_executor.runAll();
     advanceAndSettle(9ms);
-    EXPECT_EQ(m_executor.pending(), 1u);
+    EXPECT_EQ(m_executor.pending(), 0u);
     advanceAndSettle(1ms);
-    EXPECT_EQ(m_executor.pending(), 2u);
+    EXPECT_EQ(m_executor.pending(), 1u);
 }
 
 TEST_F(SchedulerUnitTest, CancelStopsFurtherPeriodicRuns) {
@@ -332,6 +335,70 @@ TEST_F(SchedulerUnitTest, TickIsSkippedWhileThePreviousRunIsStillActive) {
     advanceAndSettle(10ms);
     m_executor.runAll();
     EXPECT_EQ(invocations, 2) << "the task runs again once the previous run has finished";
+}
+
+TEST_F(SchedulerUnitTest, PeriodicTaskDoesNotBurstAfterTheExecutorWasBlocked) {
+    constexpr std::size_t kMissedSlots = 5;
+    std::size_t runs{0};
+    const TaskId id = m_scheduler.schedulePeriodic(10ms, [&] { ++runs; });
+
+    // The slots are advanced one by one without runAll() in between, so the scheduler thread sees each slot on time while the first dispatched run is still waiting.
+    // A single advance over all slots would be merged into one dispatch by the catch-up rule and would not test the waiting run.
+    for (std::size_t slot = 0; slot < kMissedSlots; ++slot) {
+        advanceAndSettle(10ms);
+    }
+    EXPECT_EQ(m_executor.pending(), 1u) << "a waiting run keeps the later ticks from being dispatched";
+    m_executor.runAll();
+
+    EXPECT_EQ(runs, 1u);
+    EXPECT_TRUE(m_scheduler.cancel(id));
+}
+
+TEST_F(SchedulerUnitTest, PeriodicTaskContinuesInItsRhythmOnceTheWaitingRunHasStarted) {
+    std::size_t runs{0};
+    m_scheduler.schedulePeriodic(10ms, [&] { ++runs; });
+
+    advanceAndSettle(10ms);
+    advanceAndSettle(10ms);
+    ASSERT_EQ(m_executor.pending(), 1u);
+    m_executor.runAll();
+
+    advanceAndSettle(10ms);
+    EXPECT_EQ(m_executor.pending(), 1u) << "the next slot is dispatched again after the waiting run has started";
+    m_executor.runAll();
+    EXPECT_EQ(runs, 2u);
+}
+
+TEST_F(SchedulerUnitTest, WaitingRunThatIsSkippedBecauseThePreviousRunIsActiveDoesNotBlockLaterTicks) {
+    std::atomic<int> invocations{0};
+    Gate firstRunStarted;
+    Gate releaseFirstRun;
+    m_scheduler.schedulePeriodic(10ms, [&] {
+        if (invocations++ == 0) {
+            firstRunStarted.open();
+            releaseFirstRun.wait();
+        }
+    });
+
+    advanceAndSettle(10ms);
+    // The first run blocks on a second thread, so it is still active while the test thread advances the time.
+    std::jthread firstRun([&] { m_executor.runAll(); });
+    firstRunStarted.wait();
+
+    // The second run is dispatched while the first is active and skips itself when it starts.
+    advanceAndSettle(10ms);
+    ASSERT_EQ(m_executor.pending(), 1u);
+    m_executor.runAll();
+    ASSERT_EQ(invocations, 1);
+
+    // The skipped run has left the executor, so the next slot is dispatched even though the first run is still active.
+    advanceAndSettle(10ms);
+    EXPECT_EQ(m_executor.pending(), 1u);
+
+    releaseFirstRun.open();
+    firstRun.join();
+    m_executor.runAll();
+    EXPECT_EQ(invocations, 2);
 }
 
 TEST_F(SchedulerUnitTest, TasksAreDispatchedInOrderOfDueTimeNotInsertionOrder) {
@@ -597,26 +664,4 @@ TEST_F(SchedulerUnitTest, CallbackMayScheduleAndCancelOtherTasks) {
     m_executor.runAll();
     EXPECT_EQ(innerPeriodicRuns, 1);
     EXPECT_TRUE(m_scheduler.cancel(innerPeriodicId));
-}
-
-// ---------------------------------------------------------------------------
-// Known deviation
-// ---------------------------------------------------------------------------
-
-// Documented behaviour (ADR-0004, "drift and catch-up" and Scheduler.hpp): after missed slots the task runs once and then continues in its rhythm, there is no burst of catch-up runs.
-// The scheduler thread keeps dispatching while the executor does not run anything, and the running flag only covers a run that is executing, not one that is waiting in the executor.
-// Every missed slot therefore ends up as its own pending run, and all of them execute back to back once the executor runs them.
-// This test fails against the current implementation and is disabled until the behaviour is decided.
-TEST_F(SchedulerUnitTest, DISABLED_PeriodicTaskDoesNotBurstAfterTheExecutorWasBlocked) {
-    constexpr std::size_t kMissedSlots = 5;
-    std::size_t runs{0};
-    const TaskId id = m_scheduler.schedulePeriodic(10ms, [&] { ++runs; });
-
-    for (std::size_t slot = 0; slot < kMissedSlots; ++slot) {
-        advanceAndSettle(10ms);
-    }
-    m_executor.runAll();
-
-    EXPECT_TRUE(m_scheduler.cancel(id));
-    EXPECT_LT(runs, kMissedSlots);
 }
