@@ -3,11 +3,11 @@
 ## Project Overview
 
 Modern C++20 Linux system monitoring application and reusable concurrency library.
-Target: aarch64 embedded Linux, cross-compiled via Yocto, tested in QEMU.
+Current goal: a thin vertical slice (CPU value from the daemon to a Qt Widgets window over gRPC) as a first milestone, see ADR-0005 and ADR-0006. The original target (aarch64 embedded Linux, cross-compiled via Yocto, tested in QEMU) is deferred until after the slice, so everything is built natively for now.
 
 Two deployable binaries:
-- `sysmon-daemon` - headless, cross-compiled for aarch64, exposes gRPC server
-- `sysmon-ui` - Qt/QML desktop client, connects to daemon via gRPC
+- `sysmon-daemon` - headless, exposes gRPC server (aarch64 cross-compilation deferred)
+- `sysmon-ui` - Qt 6 Widgets desktop client, connects to daemon via gRPC
 
 ## Repository Structure
 
@@ -18,14 +18,17 @@ sysmon/
 │   └── sysmon-types/      # Shared domain types and interfaces (no behaviour)
 ├── platform/              # Reader interfaces + Linux-specific /proc implementations
 ├── transport/             # gRPC service definition, server and client stubs
-├── logging/               # Structured logger (leaf module, no internal deps)
+├── logging/               # Deferred: structured logger (leaf module, no internal deps)
 ├── apps/
-│   ├── sysmon-daemon/     # Headless daemon: MonitorCore + gRPC server (aarch64)
-│   └── sysmon-ui/         # Qt/QML gRPC client (desktop)
-├── yocto/meta-sysmon/     # BitBake recipes for aarch64 embedded Linux image
+│   ├── sysmon-daemon/     # Headless daemon: MonitorCore + gRPC server
+│   └── sysmon-ui/         # Qt 6 Widgets gRPC client (desktop)
+├── yocto/meta-sysmon/     # Deferred: BitBake recipes for aarch64 embedded Linux image
+├── vcpkg.json             # gRPC and Protobuf manifest, pinned by builtin-baseline
 ├── cmake/                 # Toolchain files, shared compiler options
 └── docs/                  # Architecture docs, ADRs, build guide
 ```
+
+`transport/` holds the generated proto code, the server (`MonitoringServiceImpl`) and a Qt-free client (`MetricStreamClient` with callback and `cancel()`). `sysmon-ui` links only the client and the proto code, not the server.
 
 ## Dependency Direction
 
@@ -35,10 +38,12 @@ Strictly top-down, no cycles:
 apps/sysmon-daemon --> transport --> libs/sysmon-types
 apps/sysmon-daemon --> platform --> libs/sysmon-types
 apps/sysmon-daemon --> libs/concurrent
-apps/sysmon-daemon --> logging
+# apps/sysmon-daemon --> logging (deferred)
 apps/sysmon-ui     --> transport
-apps/sysmon-ui     --> logging
+# apps/sysmon-ui     --> logging (deferred)
 ```
+
+Until the `logging` module exists, diagnostics go to `std::cerr` in few places.
 
 ## Coding Conventions
 
@@ -74,16 +79,20 @@ apps/sysmon-ui     --> logging
 
 Implement one step at a time. Each step is reviewed and committed before the next begins. Do not implement multiple modules or files beyond what is explicitly requested in the current step.
 
-Planned module order:
-1. libs/concurrent (interfaces, implementation, tests, benchmarks)
-2. CI - GitHub Actions (build + test for libs/concurrent)
-3. libs/sysmon-types
-4. logging
-5. platform
-6. transport
-7. apps/sysmon-daemon
-8. apps/sysmon-ui
-9. yocto/meta-sysmon + QEMU
+Done: libs/concurrent (interfaces, implementation, tests, ThreadPool benchmarks) and the CI for it. Scheduler benchmarks are deferred, not dropped.
+
+Planned order for the vertical slice (walking skeleton first, real reader last):
+1. libs/sysmon-types (`CpuSample`: usage and timestamp)
+2. transport: sysmon.proto, CMake codegen, one server-streaming RPC, Qt-free client, tests
+3. apps/sysmon-daemon: MetricStore (latest snapshot behind mutex and condition variable), MonitorCore with Scheduler and fixed values, gRPC server, signal-based shutdown
+4. apps/sysmon-ui: Qt Widgets QMainWindow, gRPC stream in a worker thread, hand-over via `Qt::QueuedConnection`, clean shutdown test
+5. platform: `ICpuReader`, `CpuReader` (/proc/stat, tests with a fake file), replaces the fixed values in the daemon
+6. CI job `full` (gRPC and Qt, vcpkg binary cache)
+7. README and docs sync, buffer
+
+Cut line when time runs short, first to go: step 6 and doc polish, then step 5 (the slice keeps running with fixed values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
+
+Deferred until after the slice: logging, RamReader, ProcessReader, aarch64 cross-compilation, Yocto, QEMU, Scheduler benchmarks, REST adapter, ring-buffer MetricStore.
 
 ## Build and Test Commands
 
@@ -118,6 +127,11 @@ ctest --preset tsan
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_BENCHMARKS=OFF
 cmake --build build --parallel
 ```
+
+### gRPC, Protobuf and Qt (planned, see ADR-0006)
+
+gRPC and Protobuf come from vcpkg in manifest mode (`VCPKG_ROOT` environment variable, versions pinned by `builtin-baseline` in `vcpkg.json`). Qt 6 comes from apt (`qt6-base-dev`, `libxcb-cursor0`). The CMake options `SYSMON_WITH_GRPC` and `SYSMON_WITH_QT` default to OFF, so the existing presets and the CI keep building only `libs/concurrent`. A `dev-full` preset will switch both on and set the vcpkg toolchain file.
+Tests of transport and UI run under ASan + UBSan only, because gRPC and Qt are not TSan-instrumented. TSan stays on `libs/concurrent` and code free of gRPC and Qt. UI tests run with `QT_QPA_PLATFORM=offscreen`.
 
 ### Benchmarks
 
