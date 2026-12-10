@@ -45,7 +45,7 @@ endif()
 
 # Modules - uncomment as they are implemented
 add_subdirectory(libs/concurrent)
-# add_subdirectory(libs/sysmon-types)
+add_subdirectory(libs/sysmon-types)
 # add_subdirectory(platform)
 # add_subdirectory(transport)
 # add_subdirectory(logging)
