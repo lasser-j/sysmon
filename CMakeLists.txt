@@ -17,6 +17,7 @@ include(cmake/CompilerOptions.cmake)
 # Build options
 option(BUILD_TESTING    "Build test targets"      ON)
 option(BUILD_BENCHMARKS "Build benchmark targets" ON)
+option(SYSMON_WITH_GRPC "Build the modules that need gRPC and Protobuf" OFF)
 
 # Dependencies - fetched only when the corresponding build option is enabled.
 # Pinned to specific tags for reproducible builds - update deliberately.
@@ -41,6 +42,12 @@ if(BUILD_BENCHMARKS AND NOT CMAKE_CROSSCOMPILING)
     )
     set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googlebenchmark)
+endif()
+
+# gRPC and Protobuf come from vcpkg (see vcpkg.json), the dev-full preset sets the vcpkg toolchain file.
+if(SYSMON_WITH_GRPC)
+    find_package(Protobuf CONFIG REQUIRED)
+    find_package(gRPC CONFIG REQUIRED)
 endif()
 
 # Modules - uncomment as they are implemented

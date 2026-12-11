@@ -11,7 +11,7 @@ The options were: everything from apt, vcpkg manifest mode, Conan, FetchContent 
 
 ## Decision
 
-- **gRPC and Protobuf via vcpkg in manifest mode.** `vcpkg.json` pins the versions with `builtin-baseline`. `VCPKG_ROOT` is an environment variable, vcpkg is not a submodule. A dedicated preset sets the vcpkg toolchain file.
+- **gRPC and Protobuf via vcpkg in manifest mode.** `vcpkg.json` pins the versions with `builtin-baseline`. vcpkg is not a submodule, it is expected in `~/vcpkg` or in the directory given by the environment variable `VCPKG_ROOT`. A dedicated preset sets the vcpkg toolchain file.
 - **Qt 6 via apt.**
 - **GoogleTest and Google Benchmark stay on FetchContent.** They build quickly, are pinned by tag, and keep the build of `libs/concurrent` independent of vcpkg. They may be moved to vcpkg after the slice to manage all dependencies in one place.
 - **Optional modules:** The CMake options `SYSMON_WITH_GRPC` and `SYSMON_WITH_QT` default to OFF, so the existing presets and the CI keep building only `libs/concurrent`.

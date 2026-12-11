@@ -21,6 +21,33 @@ cmake -B build \
   -DFETCHCONTENT_SOURCE_DIR_GOOGLEBENCHMARK=/path/to/benchmark
 ```
 
+### gRPC and Protobuf (vcpkg)
+
+Only needed for the `dev-full` preset. The `dev`, `tsan` and `release` presets work without vcpkg. gRPC and Protobuf come from [vcpkg](https://github.com/microsoft/vcpkg) in manifest mode, see [ADR-0006](adr/ADR-0006-dependency-management.md).
+
+One-time setup on Ubuntu:
+
+```bash
+# Tools that vcpkg needs to download and build packages
+sudo apt install build-essential git curl zip unzip tar pkg-config
+
+# Clone with full history, because vcpkg looks up the pinned versions in it
+git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
+~/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+```
+
+The `dev-full` preset looks for vcpkg in `~/vcpkg` (see `cmake/VcpkgToolchain.cmake`). If it is installed somewhere else, set the environment variable `VCPKG_ROOT` to that directory.
+
+There is no separate install step. Configuring with `dev-full` reads `vcpkg.json`, builds the listed packages and installs them into `build-full/vcpkg_installed/` (several GB). The first run compiles gRPC and all its dependencies from source and takes a long time. Later runs, also in a fresh build directory, restore the packages from the binary cache in `~/.cache/vcpkg/`. If the compiler runs out of memory during the first run, limit the parallel jobs, e.g. `VCPKG_MAX_CONCURRENCY=8 cmake --preset dev-full`.
+
+#### Changing dependencies
+
+`vcpkg.json` lists the packages. Its `builtin-baseline` is a commit of the vcpkg repository and fixes the version of every package, so all machines build the same versions.
+
+- Add a package: add its name to `dependencies`, then add the matching `find_package()` call in CMake
+- Update the versions: run `git -C ~/vcpkg pull`, `~/vcpkg/bootstrap-vcpkg.sh` and then `~/vcpkg/vcpkg x-update-baseline` in the repository root
+- Error that the baseline commit cannot be found: the local vcpkg clone is older than the baseline, run `git -C ~/vcpkg pull`
+
 ## Build Options
 
 | Option | Default | Description |
@@ -29,6 +56,7 @@ cmake -B build \
 | `BUILD_TESTING` | `ON` | Build test targets (GoogleTest, sanitizers, see `SANITIZER`) |
 | `BUILD_BENCHMARKS` | `ON` | Build benchmark targets (Google Benchmark, skipped when cross-compiling) |
 | `SANITIZER` | `address` | Sanitizer for test targets: `address` (ASan + UBSan) or `thread` (TSan) |
+| `SYSMON_WITH_GRPC` | `OFF` | Build the modules that need gRPC and Protobuf (requires vcpkg, set by the `dev-full` preset) |
 
 ## Native Build
 
@@ -45,6 +73,16 @@ ctest --preset dev
 
 # A single module
 ctest --preset dev -R concurrent
+```
+
+### Development build with gRPC
+
+Like the development build, plus the modules that need gRPC and Protobuf. Requires the vcpkg setup described above and builds into `build-full/`:
+
+```bash
+cmake --preset dev-full
+cmake --build --preset dev-full --parallel
+ctest --preset dev-full
 ```
 
 ### ThreadSanitizer build

@@ -128,9 +128,16 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_B
 cmake --build build --parallel
 ```
 
-### gRPC, Protobuf and Qt (planned, see ADR-0006)
+### gRPC, Protobuf and Qt (see ADR-0006)
 
-gRPC and Protobuf come from vcpkg in manifest mode (`VCPKG_ROOT` environment variable, versions pinned by `builtin-baseline` in `vcpkg.json`). Qt 6 comes from apt (`qt6-base-dev`, `libxcb-cursor0`). The CMake options `SYSMON_WITH_GRPC` and `SYSMON_WITH_QT` default to OFF, so the existing presets and the CI keep building only `libs/concurrent`. A `dev-full` preset will switch both on and set the vcpkg toolchain file.
+gRPC and Protobuf come from vcpkg in manifest mode (found in `~/vcpkg` or via the `VCPKG_ROOT` environment variable, versions pinned by `builtin-baseline` in `vcpkg.json`). Qt 6 comes from apt (`qt6-base-dev`, `libxcb-cursor0`). The CMake option `SYSMON_WITH_GRPC` and the planned `SYSMON_WITH_QT` default to OFF, so the `dev`, `tsan` and `release` presets and the CI work without these dependencies. The `dev-full` preset sets the vcpkg toolchain file and switches `SYSMON_WITH_GRPC` on (later also `SYSMON_WITH_QT`). Setup steps are in `docs/build.md`.
+
+```bash
+cmake --preset dev-full
+cmake --build --preset dev-full --parallel
+ctest --preset dev-full
+```
+
 Tests of transport and UI run under ASan + UBSan only, because gRPC and Qt are not TSan-instrumented. TSan stays on `libs/concurrent` and code free of gRPC and Qt. UI tests run with `QT_QPA_PLATFORM=offscreen`.
 
 ### Benchmarks
