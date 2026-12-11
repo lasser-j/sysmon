@@ -2,13 +2,14 @@
 
 **Status:** Accepted
 **Date:** 2026-10
+**Revised:** 2026-12
 
 ## Context
 
 The project consists of two logically separable components:
 
 - `libs/concurrent` - a reusable, platform-agnostic concurrency library
-- `sysmon-daemon` and `sysmon-ui` - a Linux system monitoring application (headless daemon and Qt/QML client) that consumes `libs/concurrent`
+- `sysmon-daemon` and `sysmon-ui` - a Linux system monitoring application (headless daemon and Qt Widgets client, see ADR-0005) that consumes `libs/concurrent`
 
 A third cross-cutting concern is the Yocto-based embedded Linux image for deployment on aarch64 / QEMU.
 
@@ -25,7 +26,7 @@ platform/               # reader interfaces + Linux-specific implementations
 transport/              # gRPC service definition, server and client stubs
 logging/                # structured logger
 apps/sysmon-daemon/     # daemon: MonitorCore + gRPC server, composition root
-apps/sysmon-ui/         # Qt/QML UI and gRPC client
+apps/sysmon-ui/         # Qt Widgets UI and gRPC client
 yocto/                  # meta-sysmon Yocto layer for aarch64 / QEMU image
 cmake/                  # toolchain files, shared compiler options
 docs/                   # architecture docs, ADRs, build guide

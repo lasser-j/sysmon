@@ -84,13 +84,13 @@ Done: libs/concurrent (interfaces, implementation, tests, ThreadPool benchmarks)
 Planned order for the vertical slice (walking skeleton first, real reader last):
 1. libs/sysmon-types (`CpuSample`: usage and timestamp)
 2. transport: sysmon.proto, CMake codegen, one server-streaming RPC, Qt-free client, tests
-3. apps/sysmon-daemon: MetricStore (latest snapshot behind mutex and condition variable), MonitorCore with Scheduler and fixed values, gRPC server, signal-based shutdown
-4. apps/sysmon-ui: Qt Widgets QMainWindow, gRPC stream in a worker thread, hand-over via `Qt::QueuedConnection`, clean shutdown test
-5. platform: `ICpuReader`, `CpuReader` (/proc/stat, tests with a fake file), replaces the fixed values in the daemon
-6. CI job `full` (gRPC and Qt, vcpkg binary cache)
+3. CI job `full` with gRPC (preset `dev-full`, vcpkg binary cache)
+4. apps/sysmon-daemon: MetricStore (latest snapshot behind mutex and condition variable), MonitorCore with Scheduler and fixed values, gRPC server, signal-based shutdown
+5. apps/sysmon-ui: Qt Widgets QMainWindow, gRPC stream in a worker thread, hand-over via `Qt::QueuedConnection`, clean shutdown test, add Qt to the CI job `full`
+6. platform: `ICpuReader`, `CpuReader` (/proc/stat, tests with a fake file), replaces the fixed values in the daemon
 7. README and docs sync, buffer
 
-Cut line when time runs short, first to go: step 6 and doc polish, then step 5 (the slice keeps running with fixed values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
+Cut line when time runs short, first to go: step 3 and doc polish, then step 6 (the slice keeps running with fixed values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
 
 Deferred until after the slice: logging, RamReader, ProcessReader, aarch64 cross-compilation, Yocto, QEMU, Scheduler benchmarks, REST adapter, ring-buffer MetricStore.
 
