@@ -38,7 +38,34 @@ git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
 
 The `dev-full` preset looks for vcpkg in `~/vcpkg` (see `cmake/VcpkgToolchain.cmake`). If it is installed somewhere else, set the environment variable `VCPKG_ROOT` to that directory.
 
-There is no separate install step. Configuring with `dev-full` reads `vcpkg.json`, builds the listed packages and installs them into `build-full/vcpkg_installed/` (several GB). The first run compiles gRPC and all its dependencies from source and takes a long time. Later runs, also in a fresh build directory, restore the packages from the binary cache in `~/.cache/vcpkg/`. If the compiler runs out of memory during the first run, limit the parallel jobs, e.g. `VCPKG_MAX_CONCURRENCY=8 cmake --preset dev-full`.
+There is no separate install step. Configuring with `dev-full` reads `vcpkg.json`, builds the listed packages and installs them into `build-full/vcpkg_installed/` (several GB). The first run compiles gRPC and all its dependencies from source and can easily take more than ten minutes, depending on the machine. Later runs, also in a fresh build directory, restore the packages from the binary cache in `~/.cache/vcpkg/`.
+
+vcpkg starts many compiler processes in parallel, which can use up all memory. On WSL2 this crashes the whole WSL instance, so the `dev-full` preset sets `VCPKG_MAX_CONCURRENCY=10`. The value in the preset overrides a variable of the same name from the shell. To use another value, create a preset in `CMakeUserPresets.json` that inherits from `dev-full` and sets its own `environment`.
+
+#### ASan triplet
+
+The tests run with AddressSanitizer, so the vcpkg libraries have to be built with it too. Code built with ASan crashes inside Protobuf if Protobuf itself was built without it. A vcpkg [triplet](https://learn.microsoft.com/vcpkg/concepts/triplets) describes how packages are built, and `cmake/triplets/x64-linux-asan.cmake` is a copy of the standard `x64-linux` triplet with these additions:
+
+| Variable | Added flags |
+|---|---|
+| `VCPKG_C_FLAGS`, `VCPKG_CXX_FLAGS` | `-fsanitize=address -fno-omit-frame-pointer` |
+| `VCPKG_LINKER_FLAGS` | `-fsanitize=address` |
+
+The `dev-full` preset selects it with three cache variables:
+
+| Cache variable | Value | Meaning |
+|---|---|---|
+| `VCPKG_OVERLAY_TRIPLETS` | `cmake/triplets` | Where vcpkg finds the project's own triplets |
+| `VCPKG_TARGET_TRIPLET` | `x64-linux-asan` | The libraries that sysmon links against |
+| `VCPKG_HOST_TRIPLET` | `x64-linux` | Tools that run during the build, such as `protoc`, without ASan |
+
+The packages therefore end up in two directories: `build-full/vcpkg_installed/x64-linux-asan/` (libraries) and `build-full/vcpkg_installed/x64-linux/` (build tools).
+
+To check that the libraries are instrumented, count the references to ASan in Protobuf. The number must be greater than zero:
+
+```bash
+nm build-full/vcpkg_installed/x64-linux-asan/debug/lib/libprotobufd.a | grep -c __asan
+```
 
 #### Changing dependencies
 
@@ -83,6 +110,12 @@ Like the development build, plus the modules that need gRPC and Protobuf. Requir
 cmake --preset dev-full
 cmake --build --preset dev-full --parallel
 ctest --preset dev-full
+```
+
+CMake keeps package paths in its cache. A `build-full/` directory that was configured with another triplet has to be configured once with `--fresh`:
+
+```bash
+cmake --preset dev-full --fresh
 ```
 
 ### ThreadSanitizer build

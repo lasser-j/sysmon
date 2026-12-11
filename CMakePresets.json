@@ -24,8 +24,14 @@
       "inherits": "dev",
       "binaryDir": "${sourceDir}/build-full",
       "toolchainFile": "${sourceDir}/cmake/VcpkgToolchain.cmake",
+      "environment": {
+        "VCPKG_MAX_CONCURRENCY": "10"
+      },
       "cacheVariables": {
-        "SYSMON_WITH_GRPC": "ON"
+        "SYSMON_WITH_GRPC": "ON",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/triplets",
+        "VCPKG_TARGET_TRIPLET": "x64-linux-asan",
+        "VCPKG_HOST_TRIPLET": "x64-linux"
       }
     },
     {
