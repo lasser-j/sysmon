@@ -118,6 +118,36 @@ CMake keeps package paths in its cache. A `build-full/` directory that was confi
 cmake --preset dev-full --fresh
 ```
 
+### Protobuf code generation
+
+`transport/proto/sysmon.proto` describes the messages and the gRPC service. The build runs `protoc` on it whenever the file has changed, so there is no manual step. The generated files are in `build-full/transport/generated/`:
+
+| File | Content |
+|---|---|
+| `sysmon.pb.h`, `sysmon.pb.cc` | Message classes in the namespace `sysmon::proto` |
+| `sysmon.grpc.pb.h`, `sysmon.grpc.pb.cc` | Server base class and client stub of `MonitoringService` |
+
+To build only the generated library:
+
+```bash
+cmake --build --preset dev-full --target sysmon-proto
+```
+
+To run `protoc` by hand, for example to look at the output without CMake:
+
+```bash
+mkdir -p /tmp/proto-out
+build-full/vcpkg_installed/x64-linux/tools/protobuf/protoc \
+  -I transport/proto \
+  -I build-full/vcpkg_installed/x64-linux-asan/include \
+  --cpp_out=/tmp/proto-out \
+  --grpc_out=/tmp/proto-out \
+  --plugin=protoc-gen-grpc=build-full/vcpkg_installed/x64-linux/tools/grpc/grpc_cpp_plugin \
+  sysmon.proto
+```
+
+The first `-I` is the directory with `sysmon.proto`. The second `-I` is the include directory of the vcpkg libraries, where `protoc` finds the imported `google/protobuf/timestamp.proto`.
+
 ### ThreadSanitizer build
 
 ASan and TSan cannot be combined, so TSan needs its own build directory:

@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+// The package becomes the C++ namespace sysmon::proto. It keeps the generated message types apart from the domain types in the namespace sysmon.
+package sysmon.proto;
+
+import "google/protobuf/timestamp.proto";
+
+// API of sysmon-daemon.
+service MonitoringService {
+    // The client subscribes once and then receives one event for every new measurement until it cancels the call or the server shuts down.
+    rpc StreamMetrics(StreamMetricsRequest) returns (stream MetricEvent);
+}
+
+// Empty for now. A separate request message allows adding options later without changing the signature of the RPC.
+message StreamMetricsRequest {}
+
+// One update from the daemon. Further metrics are added as new fields.
+message MetricEvent {
+    CpuSample cpu = 1;
+}
+
+// One measurement of the total CPU load, the wire format of sysmon::CpuSample.
+message CpuSample {
+    // CPU usage over all cores in percent, from 0.0 (idle) to 100.0 (all cores busy).
+    double usage = 1;
+    // Time at which the sample was taken.
+    google.protobuf.Timestamp time_stamp = 2;
+}
