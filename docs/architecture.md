@@ -28,6 +28,9 @@ See [`docs/adr/`](adr/) for the full rationale behind each decision.
 | ThreadPool queue | Single shared queue (mutex + condition variable) | [ADR-0002](adr/ADR-0002-threadpool-queue-strategy.md) |
 | Thread management | `std::jthread` + `std::stop_token` | [ADR-0003](adr/ADR-0003-jthread-stop-token.md) |
 | Scheduling | Separate `Scheduler` class | [ADR-0004](adr/ADR-0004-scheduler-design.md) |
+| UI toolkit | Qt 6 Widgets with signals and slots | [ADR-0005](adr/ADR-0005-qt-widgets-ui.md) |
+| Dependency management | vcpkg for gRPC and Protobuf | [ADR-0006](adr/ADR-0006-dependency-management.md) |
+| Transport | gRPC (HTTP/2 + Protobuf) | [ADR-0007](adr/ADR-0007-grpc-transport.md) |
 
 ## System Architecture
 
@@ -65,10 +68,10 @@ This results in the following modules:
 | libs/concurrent | Reusable thread pool and scheduler. No sysmon dependencies. |
 | libs/sysmon-types | Shared data types and interfaces: IReader, MetricSnapshot. No behaviour, no platform code. |
 | platform | Implements the reader interfaces using /proc and /sys. Depends on libs/sysmon-types for MetricSnapshot. |
-| transport | gRPC service definition (proto) and MonitoringServiceImpl. Streams monitoring data to clients. Depends on libs/sysmon-types. |
+| transport | gRPC service definition (proto) and generated code. The shared contract of daemon and UI, no logic of its own. Depends on libs/sysmon-types. |
 | logging | Structured logger (spdlog wrapper). No internal dependencies. |
-| apps/sysmon-daemon | Composition root: creates MonitorCore (owns Scheduler, readers, and MetricStore) and starts the gRPC server. |
-| apps/sysmon-ui | Qt/QML application. Uses gRPC client stubs from transport to receive the metric stream from sysmon-daemon. |
+| apps/sysmon-daemon | Composition root: creates MonitorCore (owns Scheduler, readers, and MetricStore) and starts the gRPC server (MonitoringServiceImpl), which streams the MetricStore contents to clients. |
+| apps/sysmon-ui | Qt/QML application. Receives the metric stream from sysmon-daemon with its own Qt-free gRPC client (MetricStreamClient), built on the generated stubs from transport. |
 
 ## Dependency Graph
 
@@ -107,7 +110,7 @@ flowchart TD
         RD["platform Readers\n(CpuReader · RamReader · ProcessReader)"]
         MC["MonitorCore\n(Scheduler · ThreadPool)"]
         MS["MetricStore\n(Ring buffer)"]
-        GS["transport\n(gRPC Server)"]
+        GS["gRPC Server\n(MonitoringServiceImpl)"]
         RD -->|raw metrics| MC
         MC -->|MetricSnapshot| MS
         MS -->|MetricSnapshot| GS
@@ -115,7 +118,7 @@ flowchart TD
 
     subgraph "sysmon-ui (any machine)"
     direction LR
-        GC["gRPC Client"]
+        GC["gRPC Client\n(MetricStreamClient)"]
         UI["Qt/QML UI"]
         GC --> UI
     end
@@ -124,5 +127,4 @@ flowchart TD
     GS -->|"Metric stream\n(gRPC / HTTP2)"| GC
 ```
 
-`MonitorCore` writes snapshots to the `MetricStore`, while the `gRPC Server` reads them.
-Both components share the `MetricStore` but remain otherwise independent.
+`MonitorCore` writes snapshots to the `MetricStore`, while the `gRPC Server` reads them. Both components share the `MetricStore` but remain otherwise independent.

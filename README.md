@@ -112,11 +112,11 @@ sysmon/
 │   ├── concurrent/        # ThreadPool + Scheduler (standalone, no sysmon deps)
 │   └── sysmon-types/      # Shared domain types and interfaces
 ├── platform/              # Planned: reader interfaces + Linux-specific /proc implementations
-├── transport/             # Planned: gRPC service definition, server and client stubs
+├── transport/             # gRPC service definition (proto) and generated code, the shared contract
 ├── logging/               # Planned (after the slice): structured logger (leaf module, no internal deps)
 ├── apps/
 │   ├── sysmon-daemon/     # Planned: headless daemon with MonitorCore + gRPC server (later aarch64 / QEMU)
-│   └── sysmon-ui/         # Planned: Qt Widgets gRPC client (desktop)
+│   └── sysmon-ui/         # Planned: Qt Widgets UI with a Qt-free gRPC client (desktop)
 ├── yocto/meta-sysmon/     # Planned (after the slice): BitBake recipes for aarch64 embedded Linux image (daemon only) - tested in QEMU
 ├── cmake/                 # Toolchain files, shared compiler options
 └── docs/                  # Architecture docs, ADRs, build guide
@@ -143,10 +143,12 @@ Vertical slice:
 - [x] `libs/concurrent` - ThreadPool and Scheduler
 - [x] CI - GitHub Actions (build, test, benchmark smoke run for `libs/concurrent`)
 - [x] `libs/sysmon-types` - CpuSample
-- [ ] `transport` - proto definition, gRPC server and client (dependency setup done)
+- [x] `transport` - proto definition and code generation
+- [ ] `apps/sysmon-daemon` - MetricStore, gRPC server
 - [ ] CI - job with gRPC
-- [ ] `apps/sysmon-daemon` - MetricStore, MonitorCore, wiring
-- [ ] `apps/sysmon-ui` - Qt Widgets client, add Qt to the CI job
+- [ ] `apps/sysmon-ui` - Qt-free gRPC client
+- [ ] `apps/sysmon-daemon` - MonitorCore, signal-based shutdown, wiring
+- [ ] `apps/sysmon-ui` - Qt Widgets window, add Qt to the CI job
 - [ ] `platform` - CpuReader
 
 After the slice:

@@ -17,12 +17,12 @@
 
 **Fit for the slice:** A single window with one value needs no declarative UI. Widgets with signals and slots and a thread hand-over via queued connections cover it, and QML would add a second technology without a benefit.
 
-**Thread model:** The synchronous gRPC `Read()` blocks, so it must not run in the GUI thread. The worker owns the `MetricStreamClient` from `transport` (Qt-free, with callback and `cancel()`). The callback emits a Qt signal, which is connected with `Qt::QueuedConnection` to a slot on the window. Shutdown calls `cancel()`, which makes the blocking `Read()` return, then `quit()` and `wait()` on the thread.
+**Thread model:** The synchronous gRPC `Read()` blocks, so it must not run in the GUI thread. The worker owns the `MetricStreamClient` (Qt-free, with callback and `cancel()`), which is a separate CMake library without Qt inside `apps/sysmon-ui`. The callback emits a Qt signal, which is connected with `Qt::QueuedConnection` to a slot on the window. Shutdown calls `cancel()`, which makes the blocking `Read()` return, then `quit()` and `wait()` on the thread.
 
-**Testability:** Because the client in `transport` is Qt-free, the stream can be tested without a Qt event loop. The worker takes the stream source as an interface, so tests use a fake. Tests wait with a `QEventLoop` that quits on a signal, not with sleeps, and run with `QT_QPA_PLATFORM=offscreen`.
+**Testability:** Because the client is a separate CMake library without Qt, the stream can be tested without a Qt event loop. The worker takes the stream source as an interface, so tests use a fake. Tests wait with a `QEventLoop` that quits on a signal, not with sleeps, and run with `QT_QPA_PLATFORM=offscreen`.
 
 ## Consequences
 
-- `apps/sysmon-ui` links Qt 6 Widgets, the `transport` client and the generated proto code, but not the server implementation.
+- `apps/sysmon-ui` links Qt 6 Widgets and the generated proto code from `transport`, but not the server implementation.
 - Qt comes from the distribution packages (see ADR-0006).
 - UI tests run under ASan + UBSan only, because Qt is not TSan-instrumented and would produce false positives.

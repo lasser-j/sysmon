@@ -23,10 +23,10 @@ The question is whether to maintain these as separate repositories or within a s
 libs/concurrent/        # reusable thread pool and scheduler - no sysmon dependencies
 libs/sysmon-types/      # shared data types and interfaces (IReader, MetricSnapshot)
 platform/               # reader interfaces + Linux-specific implementations
-transport/              # gRPC service definition, server and client stubs
+transport/              # gRPC service definition (proto) and generated code, the shared contract
 logging/                # structured logger
 apps/sysmon-daemon/     # daemon: MonitorCore + gRPC server, composition root
-apps/sysmon-ui/         # Qt Widgets UI and gRPC client
+apps/sysmon-ui/         # Qt Widgets UI with a Qt-free gRPC client
 yocto/                  # meta-sysmon Yocto layer for aarch64 / QEMU image
 cmake/                  # toolchain files, shared compiler options
 docs/                   # architecture docs, ADRs, build guide

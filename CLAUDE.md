@@ -17,18 +17,18 @@ sysmon/
 │   ├── concurrent/        # ThreadPool + Scheduler (standalone, no sysmon deps)
 │   └── sysmon-types/      # Shared domain types and interfaces (no behaviour)
 ├── platform/              # Reader interfaces + Linux-specific /proc implementations
-├── transport/             # gRPC service definition, server and client stubs
+├── transport/             # gRPC service definition (proto) and generated code, the shared contract
 ├── logging/               # Deferred: structured logger (leaf module, no internal deps)
 ├── apps/
 │   ├── sysmon-daemon/     # Headless daemon: MonitorCore + gRPC server
-│   └── sysmon-ui/         # Qt 6 Widgets gRPC client (desktop)
+│   └── sysmon-ui/         # Qt 6 Widgets UI with a Qt-free gRPC client (desktop)
 ├── yocto/meta-sysmon/     # Deferred: BitBake recipes for aarch64 embedded Linux image
 ├── vcpkg.json             # gRPC and Protobuf manifest, pinned by builtin-baseline
 ├── cmake/                 # Toolchain files, shared compiler options
 └── docs/                  # Architecture docs, ADRs, build guide
 ```
 
-`transport/` holds the generated proto code, the server (`MonitoringServiceImpl`) and a Qt-free client (`MetricStreamClient` with callback and `cancel()`). `sysmon-ui` links only the client and the proto code, not the server.
+`transport/` holds the proto definition and the generated code, nothing else. It is the shared contract of both apps and depends on no app. The server (`MonitoringServiceImpl`) lives in `apps/sysmon-daemon` next to the `MetricStore` it reads. The client (`MetricStreamClient` with callback and `cancel()`) lives in `apps/sysmon-ui` as a separate CMake library without Qt, so that it can be tested without an event loop. Both apps link `transport`, and `sysmon-ui` never contains server code.
 
 ## Dependency Direction
 
@@ -83,14 +83,17 @@ Done: libs/concurrent (interfaces, implementation, tests, ThreadPool benchmarks)
 
 Planned order for the vertical slice (walking skeleton first, real reader last):
 1. libs/sysmon-types (`CpuSample`: usage and timestamp)
-2. transport: sysmon.proto, CMake codegen, one server-streaming RPC, Qt-free client, tests
-3. CI job `full` with gRPC (preset `dev-full`, vcpkg binary cache)
-4. apps/sysmon-daemon: MetricStore (latest snapshot behind mutex and condition variable), MonitorCore with Scheduler and fixed values, gRPC server, signal-based shutdown
-5. apps/sysmon-ui: Qt Widgets QMainWindow, gRPC stream in a worker thread, hand-over via `Qt::QueuedConnection`, clean shutdown test, add Qt to the CI job `full`
-6. platform: `ICpuReader`, `CpuReader` (/proc/stat, tests with a fake file), replaces the fixed values in the daemon
-7. README and docs sync, buffer
+2. transport: sysmon.proto and CMake codegen (done, together with the ASan vcpkg triplet)
+3. apps/sysmon-daemon: the daemon code is built as a library, so that tests can link it. Starts with the MetricStore (latest snapshot behind mutex and condition variable, waiting with a stop token) and its tests
+4. apps/sysmon-daemon: gRPC server (`MonitoringServiceImpl`, one server-streaming RPC), tested with an in-process server and the generated stub
+5. CI job `full` with gRPC (preset `dev-full`, vcpkg binary cache)
+6. apps/sysmon-ui: Qt-free client `MetricStreamClient` with callback and `cancel()` as a separate CMake library without Qt, tests with a fake server for the failure cases
+7. apps/sysmon-daemon: MonitorCore with Scheduler and dummy values that change over time (e.g. a counter from 0 to 100, so that a stuck stream is visible), signal-based shutdown
+8. apps/sysmon-ui: Qt Widgets QMainWindow, the client from step 6 in a worker thread, hand-over via `Qt::QueuedConnection`, clean shutdown test, add Qt to the CI job `full`
+9. platform: `ICpuReader`, `CpuReader` (/proc/stat, tests with a fake file), replaces the dummy values in the daemon
+10. README and docs sync, buffer
 
-Cut line when time runs short, first to go: step 3 and doc polish, then step 6 (the slice keeps running with fixed values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
+Cut line when time runs short, first to go: the CI job with gRPC (step 5) and doc polish, then the `CpuReader` (step 9, the slice keeps running with dummy values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
 
 Deferred until after the slice: logging, RamReader, ProcessReader, aarch64 cross-compilation, Yocto, QEMU, Scheduler benchmarks, REST adapter, ring-buffer MetricStore.
 
