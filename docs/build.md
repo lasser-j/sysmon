@@ -98,9 +98,18 @@ cmake --build --preset dev --parallel
 # All tests
 ctest --preset dev
 
-# A single module
-ctest --preset dev -R concurrent
+# A single module, with a prefix from the table below
+ctest --preset dev -R <prefix>
 ```
+
+Every test name starts with the prefix of its module, so `-R` selects exactly one module:
+
+| Prefix | Module |
+|---|---|
+| `concurrent` | `libs/concurrent` |
+| `daemon` | `apps/sysmon-daemon` (the daemon library, built without gRPC) |
+
+Both modules build in the `dev` and `tsan` presets. For `tsan`, use `setarch -R ctest --preset tsan -R <prefix>`, see the ThreadSanitizer build below.
 
 ### Development build with gRPC
 
