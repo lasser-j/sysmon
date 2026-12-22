@@ -8,6 +8,11 @@ set(SYSMON_DAEMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MetricStore.cpp
 )
 
+# Only needs gRPC, so it is not part of the library above. For now only the tests compile it.
+set(SYSMON_DAEMON_GRPC_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MonitoringServiceImpl.cpp
+)
+
 add_library(sysmon_daemon_lib STATIC ${SYSMON_DAEMON_SOURCES})
 
 add_library(sysmon::daemon_lib ALIAS sysmon_daemon_lib)

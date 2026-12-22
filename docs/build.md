@@ -107,7 +107,7 @@ Every test name starts with the prefix of its module, so `-R` selects exactly on
 | Prefix | Module |
 |---|---|
 | `concurrent` | `libs/concurrent` |
-| `daemon` | `apps/sysmon-daemon` (the daemon library, built without gRPC) |
+| `daemon` | `apps/sysmon-daemon`: the MetricStore tests (`daemon_tests`, also in `dev` and `tsan`) and, with `dev-full`, the tests of the gRPC server (`daemon_grpc_tests`) |
 
 Both modules build in the `dev` and `tsan` presets. For `tsan`, use `setarch -R ctest --preset tsan -R <prefix>`, see the ThreadSanitizer build below.
 
@@ -126,6 +126,17 @@ CMake keeps package paths in its cache. A `build-full/` directory that was confi
 ```bash
 cmake --preset dev-full --fresh
 ```
+
+To run only the tests of the gRPC server, or to repeat them in order to look for flaky behaviour:
+
+```bash
+ctest --preset dev-full -R daemon.MonitoringServiceImplTest
+./build-full/apps/sysmon-daemon/tests/daemon_grpc_tests --gtest_repeat=100 --gtest_brief=1
+```
+
+The tests start the server in the same process and reach it through `Server::InProcessChannel()`, so no port is opened. Every test ends with `Server::Shutdown()` without a deadline, which only returns after all streams have ended. A stream that does not end therefore fails the test by the ctest timeout of 30 seconds.
+
+The tests link `sysmon_proto_sanitized`, a second build of the generated Protobuf code with the sanitizer flags, defined in the test CMake file of the daemon. This is required and not only for coverage: under AddressSanitizer, Protobuf declares its message classes differently, and the vcpkg libraries are built with ASan. Generated code without ASan compiles but fails to link with `undefined reference to google::protobuf::Timestamp::_table_`.
 
 ### Protobuf code generation
 

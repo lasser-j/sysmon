@@ -95,7 +95,7 @@ Planned order for the vertical slice (walking skeleton first, real reader last):
 
 Cut line when time runs short, first to go: the CI job with gRPC (step 5) and doc polish, then the `CpuReader` (step 9, the slice keeps running with dummy values), then UI tests beyond the shutdown test, then TSan for transport. Never cut: the Qt Widgets UI with worker thread and queued connection, clean stream shutdown.
 
-Deferred until after the slice: logging, RamReader, ProcessReader, aarch64 cross-compilation, Yocto, QEMU, Scheduler benchmarks, REST adapter, ring-buffer MetricStore.
+Deferred until after the slice: logging, RamReader, ProcessReader, aarch64 cross-compilation, Yocto, QEMU, Scheduler benchmarks, REST adapter, ring-buffer MetricStore, TSan for the gRPC code (needs a vcpkg triplet with TSan and its own preset, until then the stream reactor in `MonitoringServiceImpl` is only checked by ASan + UBSan).
 
 ## Build and Test Commands
 
